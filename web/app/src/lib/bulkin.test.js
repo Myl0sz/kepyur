@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// public/wsdr_bulkin.js, the stream's bulk-IN reader, against a fake adapter
+// wifi-sdr's web/site/wsdr_bulkin.js, the stream's bulk-IN reader, against a fake adapter
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { ADAPTERS, wsdrBulkIn } from '../../public/wsdr_bulkin.js';
+import { ADAPTERS, wsdrBulkIn } from '../../../../third_party/wifi-sdr/web/site/wsdr_bulkin.js';
 
 const BYTES = 64, RING = 256, DEPTH = 128;
 const CTL = 0, DONE = 64, LEN = DONE + RING * 4, STATUS = LEN + RING * 4, BUF = STATUS + RING * 4;
@@ -123,6 +123,24 @@ test('a carried read that fails is posted again; the run\'s own failure ends it'
   for (const t of s.dev.queue.splice(0)) t.no(new Error('unplugged'));
   await tick(5);
   assert.deepEqual(s.read(), ['error']);
+});
+
+test('a first read of a replaced adapter object that fails later costs the new run nothing', async () => {
+  const s = setup({ aborts: false });
+  await s.start();
+  const old = s.dev;
+  old.opened = false; // replugged: the browser hands out a new device object
+  const dev = { ...old, opened: true, queue: [], releases: 0 };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { usb: { getDevices: async () => [dev] } } });
+  await s.start();
+  assert.equal(dev.queue.length, DEPTH);
+  old.queue.shift().no(new Error('device gone'));
+  await tick(5);
+  for (const n of range(0, DEPTH)) dev.queue.shift().ok(s.packet(n));
+  await tick(5);
+  assert.deepEqual(s.read(), range(0, DEPTH));
+  assert.equal(s.inflight(), DEPTH);
+  assert.equal(dev.queue.length, DEPTH);
 });
 
 test('a first batch that runs out of memory keeps what it got', async () => {

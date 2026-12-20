@@ -27,8 +27,8 @@ BUILD=$KEPYUR_BUILD
 npm ci --prefix "$ROOT/web/app" --no-audit --no-fund
 npm run build --prefix "$ROOT/web/app"
 mkdir -p "$OUT/site/r/$BUILD"
-mv "$OUT/site/worker.js" "$OUT/site/wsdr_bulkin.js" "$OUT/site/r/$BUILD/"
-cp "$OUT/wasm/kepyur.js" "$OUT/wasm/kepyur.wasm" "$OUT/site/r/$BUILD/"
+mv "$OUT/site/worker.js" "$OUT/site/r/$BUILD/"
+cp "$OUT/wasm/kepyur.js" "$OUT/wasm/kepyur.wasm" "$ROOT/third_party/wifi-sdr/web/site/wsdr_bulkin.js" "$OUT/site/r/$BUILD/"
 echo "export const BUILD = '$BUILD';" >"$OUT/site/build.js"
 # the service worker: its cache is named by the build (and a new sw.js per deploy is how browsers find the update);
 # it caches every file of the site for offline use

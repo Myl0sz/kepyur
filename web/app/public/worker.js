@@ -51,7 +51,8 @@ function onFrame(p, w, h, ts) {
 }
 self.onmessage = ({ data }) => (mod ? handle(data) : queue.push(data));
 
-// The stream's bulk-IN reader, beside this file (wifi-sdr's src/bulkin_js.h has the contract).
+// The stream's bulk-IN reader: wifi-sdr's web/site/wsdr_bulkin.js (src/bulkin_js.h has the contract), copied beside
+// this file by scripts/build-web.sh.
 const bulk = { M: null };
 const { wsdrBulkStart, wsdrBulkStop } = wsdrBulkIn(() => bulk.M, (text) => self.postMessage({ t: 'log', text }));
 
