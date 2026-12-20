@@ -13,6 +13,7 @@
 //                                           antennas: + PREFIX-b.cs16), then stop
 //   ... --strips                            the watched picture in strips as it is decoded (Radio::set_strips);
 //                                           --frames still writes whole pictures, each put together from its strips
+//   ... --stabilize                         the watched picture steadied (Radio::set_stabilize: Settings' Stabilize)
 //   ... --frames | ffplay -f rawvideo -pixel_format rgb0 -video_size 720x484 -framerate 60 -fflags nobuffer -i -
 //                                           (PAL: 720x576)
 // Status JSON goes to stderr once a second.
@@ -39,7 +40,7 @@ int main(int argc, char **argv) {
   std::string rec_prefix;
   int rate = 1, watch_rate = 2;
   Diversity diversity = Diversity::One;
-  bool frames = false, strips = false, undc = true;
+  bool frames = false, strips = false, stabilize = false, undc = true;
   for (int i = 1; i < argc; i++) {
     const std::string k = argv[i];
     if (k == "--scan") mode = "scan";
@@ -52,6 +53,7 @@ int main(int argc, char **argv) {
     else if (k == "--frames") frames = true;
     else if (k == "--no-undc") undc = false;
     else if (k == "--strips") strips = true;
+    else if (k == "--stabilize") stabilize = true;
     else if (k == "--antennas" && i + 1 < argc) {
       const std::string v = argv[++i];
       diversity = v == "best" ? Diversity::Best : v == "2" ? Diversity::Combine : Diversity::One;
@@ -60,7 +62,7 @@ int main(int argc, char **argv) {
     else if (k == "-v") set_log_debug(true);
     else {
       std::fprintf(stderr, "usage: kp_live [--scan [--stop-after SECONDS] | --watch MHZ [--retune SECONDS MHZ] | --test RATE_SEL SECONDS] "
-                           "[--antennas 1|2|best] [--rate 40|20] [--gain DB|auto] [--record SECONDS PREFIX] [--frames] [--strips] [-v]\n");
+                           "[--antennas 1|2|best] [--rate 40|20] [--gain DB|auto] [--record SECONDS PREFIX] [--frames] [--strips] [--stabilize] [-v]\n");
       return 2;
     }
   }
@@ -89,6 +91,7 @@ int main(int argc, char **argv) {
   radio.set_gain(gain);
   radio.set_watch_rate(watch_rate);
   radio.set_strips(strips);
+  radio.set_stabilize(stabilize);
   radio.set_blind_spot_repair(undc);
   if (rec_secs > 0) radio.record(rec_secs, rec_prefix);
   if (mode == "scan") radio.scan();

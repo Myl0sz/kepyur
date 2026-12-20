@@ -24,6 +24,7 @@
 #include "blind_spot_repair.h"
 #include "analog_gain.h"
 #include "picture_grade.h"
+#include "stabilize.h"
 #include "rules.h"
 #include "spectrum.h"
 #include "video.h"
@@ -79,6 +80,10 @@ public:
   // time, PictureOpts::strips), from the next field on.
   // For a sink that puts a strip on the screen at once: through a queue that shows every picture in turn it only costs.
   void set_strips(bool on) { _strips = on; }
+  // Stabilize: a shaking picture (a camera fixed to a wing or a ground vehicle) steadied from the picture alone
+  // (dsp/stabilize.h), from the next field on. It needs whole fields: no strips while it is on, so the latency's
+  // `field` stage is a whole field's again, and `decode` grows by the stabilizer's time.
+  void set_stabilize(bool on) { _stabilize = on; }
   // Analog: the adapter's DC filter undone on the watched stream (Blind spot repair: blind_spot_repair.h), on by
   // default. Debug: off to see the picture without it. Takes effect with the next samples.
   void set_blind_spot_repair(bool on) { _repair.set_wanted(on); }
@@ -205,6 +210,9 @@ private:
   std::thread _dsp;
   std::atomic<bool> _stop{false};
   std::atomic<bool> _strips{false};   // set_strips
+  std::atomic<bool> _stabilize{false};  // set_stabilize
+  Stabilizer _steady;                 // decode thread
+  bool _steady_on = false;            // ... its last field was steadied
   std::atomic<bool> _picture_poor{false};  // the watch's PictureGrade, as its decode thread last set it
   std::atomic<float> _display_ms{0};  // note_display
   std::atomic<float> _screen_ms{0};   // note_screen

@@ -1,7 +1,7 @@
 // kp_replay: run kepyur's scanner DSP and video decoder over a recording (.cs16 + .json from wsdr_probe,
 // or .sigmf-data + .sigmf-meta) and print lock numbers. The bench for lock robustness.
 //
-//   kp_replay REC.cs16 [--offset HZ] [--start S] [--seconds S] [--cnr DB] [--frames] [--woven] [--comb] [-v]
+//   kp_replay REC.cs16 [--offset HZ] [--start S] [--seconds S] [--cnr DB] [--frames] [--woven] [--comb] [--stabilize] [-v]
 //       [--no-levels] [--no-flywheel] [--no-hold] [--no-coast] [--no-filter]
 //       the last five: what the decoder does to keep a weak signal's picture, each off to see the others by
 //       themselves (DecoderOpts)
@@ -13,6 +13,7 @@
 //       instead of the two combined (Diversity: Best). --skew: samples B leads A, instead of the built-in value;
 //       what the recording itself shows is printed first.
 //   kp_replay REC.cs16 --frames | ffplay -f rawvideo -pixel_format rgb0 -video_size 720x484 -i -
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -27,6 +28,7 @@
 #include "dc_restore.h"
 #include "log.h"
 #include "spectrum.h"
+#include "stabilize.h"
 #include "video.h"
 
 using namespace kp;
@@ -41,7 +43,7 @@ static double json_number(const std::string &txt, const char *key) {
 int main(int argc, char **argv) {
   std::string file, file_b;
   double offset = NAN, start = 0, seconds = 0, cnr = 0, fs = 40e6, mix = 0;
-  bool frames = false, woven = false, as20 = false, comb = false, only_b = false, select = false, undc = false;
+  bool frames = false, woven = false, as20 = false, comb = false, stabilize = false, only_b = false, select = false, undc = false;
   int skew = -1;
   DecoderOpts o;
   for (int i = 1; i < argc; i++) {
@@ -57,6 +59,7 @@ int main(int argc, char **argv) {
     else if (k == "--frames") frames = true;
     else if (k == "--woven") woven = true;
     else if (k == "--comb") comb = true;
+    else if (k == "--stabilize") stabilize = true;  // the picture steadied (dsp/stabilize.h), as Settings' Stabilize
     else if (k == "--no-levels") o.follow_levels = false;
     else if (k == "--no-flywheel") o.flywheel = false;
     else if (k == "--no-hold") o.hold = false;
@@ -215,10 +218,23 @@ int main(int argc, char **argv) {
   PictureOpts pic;
   pic.comb = comb;
   int fw = 0, fh = 0;
+  Stabilizer steady;
+  double steady_s = 0;
+  int steady_n = 0, steady_none = 0;
+  float steady_px = 0, steady_roll = 0;  // the largest corrections
   FrontEnd fe(fs_dec, offset, [&](const Frame &fr) {
     fw = fr.width;
     fh = fr.height;
-    if (frames) std::fwrite(fr.data, 1, static_cast<size_t>(fr.width) * fr.height * 4, stdout);
+    const uint8_t *px = fr.data;
+    if (stabilize) {
+      const auto t0 = std::chrono::steady_clock::now();
+      px = steady.step(fr.data, fr.width, fr.height, false, static_cast<float>((fr.std->field_lines + 0.5) * fr.std->T_us * 1e-6));
+      steady_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      steady_n++, steady_none += !steady.found();
+      const Stabilizer::Motion c = steady.correction();
+      steady_px = std::max({steady_px, std::fabs(c.x), std::fabs(c.y)}), steady_roll = std::max(steady_roll, std::fabs(c.roll));
+    }
+    if (frames) std::fwrite(px, 1, static_cast<size_t>(fr.width) * fr.height * 4, stdout);
   }, o, pic);
   std::mt19937 rng(1);
   std::normal_distribution<float> nd(0.f, 1.f);
@@ -292,6 +308,9 @@ int main(int argc, char **argv) {
                (unsigned long long)s.holds, (unsigned long long)s.filter_changes,
                s.lines ? 100.0 * s.lines_locked / s.lines : 0.0);
   if (both && select) std::fprintf(stderr, "select: %lu switches (%.0f a second)\n", combiner.switches(), combiner.switches() / (done / fs));
+  if (stabilize && steady_n)
+    std::fprintf(stderr, "stabilize: %.2f ms a field, %d of %d fields with nothing to measure, corrections up to %.1f px and %.2f degrees\n",
+                 1e3 * steady_s / steady_n, steady_none, steady_n, steady_px, steady_roll * 180 / M_PI);
   std::fprintf(stderr, "cpu per second of IQ: combine %.0f ms, demod %.0f ms, decode %.0f ms\n",
                t_combine / (done / fs) * 1e3, t_demod / (done / fs) * 1e3, t_decode / (done / fs) * 1e3);
   return 0;

@@ -15,6 +15,7 @@
 //   channels                   text = the standard channels, [{"name":"R1","mhz":5658}, ...]
 //   diversity 0|1|2            one / combine / best, from the next watch
 //   comb 0|1                   NTSC chroma comb, from the next watch
+//   stabilize 0|1              the picture steadied (Settings' Stabilize), from the next field
 //   watchrate 1|2              analog watch at 40 / 20 MS/s, from the next watch (Settings' Analog at 40 MS/s)
 //   test RATE_SEL SECS         stream test (?debug)
 // Events: "status" every 250 ms.
@@ -173,6 +174,11 @@ void run(const std::string &line) {
       int on = 0;
       if (!args(on)) return;
       g_radio->set_comb(on != 0);
+      reply(op, true, on ? "on" : "off");
+    } else if (op == "stabilize") {
+      int on = 0;
+      if (!args(on)) return;
+      g_radio->set_stabilize(on != 0);
       reply(op, true, on ? "on" : "off");
     } else if (op == "watchrate") {
       int r = 1;

@@ -19,6 +19,10 @@ class Prefs(ctx: Context) {
     var strips: Boolean
         get() = p.getBoolean("strips", true)
         set(v) = p.edit().putBoolean("strips", v).apply()
+    /** Stabilize: a shaking picture (wing, ground vehicle) steadied; whole fields, so no strips while it is on */
+    var stabilize: Boolean
+        get() = p.getBoolean("stabilize", false)
+        set(v) = p.edit().putBoolean("stabilize", v).apply()
     /** Analog at 40 MS/s, the chip tuned beside the channel (off: 20 MS/s) */
     var rate40: Boolean
         get() = p.getBoolean("rate40", false)

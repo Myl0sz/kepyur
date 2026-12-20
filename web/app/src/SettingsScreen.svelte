@@ -40,6 +40,11 @@
         <Toggle label="Colour filter" checked={app.settings.comb} onchange={(v) => app.setPref('comb', v)} />
       </div>
       <div class="row">
+        <div class="col"><div class="head"><b>Stabilize</b><span class="tag"><Icon name="chip" size={12} />More CPU</span></div>
+          <p>Steadies a shaking picture from a wing or ground vehicle. The picture is zoomed in slightly. Uses more CPU.</p></div>
+        <Toggle label="Stabilize" checked={app.settings.stabilize} onchange={(v) => app.setPref('stabilize', v)} />
+      </div>
+      <div class="row">
         <div class="col"><div class="head"><b>Diversity</b><span class="tag"><Icon name="chip" size={12} />More CPU</span></div>
           <p>Combine adds both antennas (A and B) together: the steadiest picture through fades, more CPU. Best receives on the better one alone: less CPU.</p></div>
         <div class="w200"><Segmented options={['Combine', 'Best']} selected={Math.max(modes.indexOf(app.settings.diversity), 0)} label="Diversity"

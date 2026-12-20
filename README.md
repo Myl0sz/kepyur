@@ -20,6 +20,9 @@ eye on your own quad, with no goggles and no receiver module.
   latency at a glance, warning stripes at the screen's edges when the signal fades, and the last frame kept on screen after a
   signal loss, so you can see where the drone went down.
 - **Low latency.** Measured and shown on screen.
+- **Stabilize.** For a camera fixed to a wing or a ground vehicle: bumps and wobble are taken out of the picture
+  on the receiving side, turns are followed (Settings → Video → Stabilize, off by default). The picture is zoomed
+  in 15 %, so an OSD at its very edge is cut off; Low latency is off while it is on.
 - **In the browser too.** The [web version](https://gilankpam.github.io/kepyur/) runs the same receiver in
   Chrome or Edge on a computer, with the phone app's screens: a laptop ground station
   with nothing to install. It also works offline and can be installed as an app.

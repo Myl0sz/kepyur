@@ -40,6 +40,9 @@ export function makePrefs(storage) {
   return {
     get comb() { return bool('comb', false); },
     set comb(v) { write('comb', !!v); },
+    /** Stabilize: a shaking picture (wing, ground vehicle) steadied */
+    get stabilize() { return bool('stabilize', false); },
+    set stabilize(v) { write('stabilize', !!v); },
     /** Analog at 40 MS/s, the chip tuned beside the channel (off: 20 MS/s) */
     get rate40() { return bool('rate40', false); },
     set rate40(v) { write('rate40', !!v); },

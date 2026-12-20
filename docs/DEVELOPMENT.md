@@ -102,6 +102,7 @@ shorter path. The cause is not confirmed.
 ```sh
 build/desktop/kp_replay rec/demo.cs16            # lock numbers
 build/desktop/kp_replay rec/r4.cs16 --cnr 8      # with noise added (CNR in an 18 MHz channel)
+build/desktop/kp_replay rec/r4.cs16 --stabilize  # the stabilizer's time and corrections (Stabilize, below)
 build/desktop/kp_replay rec/r4.cs16 --frames | ffplay -f rawvideo -pixel_format rgb0 -video_size 720x484 -i -
 KP_SIM_FILE=rec/r4.cs16 build/desktop/kp_sim --scan   # scan -> watch without hardware
 build/desktop/kp_live --scan --frames | ffplay -f rawvideo -pixel_format rgb0 -video_size 720x484 -framerate 60 -fflags nobuffer -i -
@@ -322,6 +323,47 @@ are in the status (`"latency"`) and in the log's `status:` line:
 
 Not in it: the camera and VTX, the adapter and USB before a bank arrives (a bank is 0.2 ms long), the screen after
 the post (its compositor and refresh). `kp_sim` on this PC: 0.01 + 0.05 + 0.01 + 0.08 + 7.9 = 8.1 ms.
+
+## Stabilize
+
+Settings → Video → Stabilize (`Radio::set_stabilize`, `dsp/stabilize.h`): a shaking picture steadied from the
+picture alone, for a camera fixed to a wing or a ground vehicle. Analog video carries no gyro data.
+
+- **Measure.** Phase correlation in eight windows (two rows of four, 64 x 64 of the picture shrunk four times)
+  against the field before. A window whose peak is under 0.35 found nothing.
+- **Fit.** Shift, roll and zoom over the windows that agree within 2 px, at least three of them: torn lines or an OSD
+  redrawn in one window are outvoted. One row alone (the other in sky) gives shift and roll.
+- **Correct.** Steady travel (a turn, driving forward) is followed at once; of the rest, what is slower than about
+  0.5 s is followed and what is faster is cancelled, within what the 15 % zoom hides and 3 degrees of roll. The
+  decoder's picture grade at `poor` lets the roll correction go.
+- **Redraw.** One shift, roll and zoom of the field, each pixel from the four around where it comes from.
+
+It needs whole fields: no strips while it is on (the latency's `field` stage is 7.9 / 9.4 ms again) and its own time
+is in `decode`. Fields are shown with each line twice, so two fields sit a frame line apart: the stabilizer measures
+that too and takes most of it out.
+
+On this PC (Ryzen 9 7900, one core): 1.5 ms a field, about 0.6 ms of it the measure and 0.9 ms the redraw.
+`kp_replay REC.cs16 --stabilize` prints it for a recording, with how often nothing could be measured and the largest
+corrections; `--frames` then writes the steadied pictures. `kp_live --stabilize` and ctest `stabilize.*`, `sim`.
+
+| recording (camera standing still) | nothing to measure | largest corrections |
+|---|---|---|
+| `ab-still` | 1 of 296 fields | 2.2 px, 0.06° |
+| `ab-still --cnr 3` | 1 of 296 | 1.9 px, 0.16° |
+| `ab-still --cnr 1` | 7 of 297 | 9.8 px, 0.33° |
+| `edge-near` (snowy at first, a hand moving) | 1 of 295 | 2.5 px, 0.20° |
+| `rec-164411` (a flat floor, torn lines) | 1 of 175 | 3.8 px, 0.72° |
+
+(About 1 px of each is the two fields' line apart; the first field's is the rest in a clean one.)
+
+Not known (2026-12-20): everything on a real wing or rover. No recording of one exists; the tests' shake is made up
+(`native/tests/stabilize_tests.cpp`: bumps ringing at 8 Hz, a roll wobble at 2.5 Hz, steering, a steady turn, a
+picture that is half sky) and takes 75-90 % of the shift shake and 65-75 % of the roll out. Not in any test: near
+things sliding past far ones, motion blur, a rolling shutter's wobble inside a field, an OSD (it does not move with
+the scene, and the zoom cuts off what is at the picture's very edge). The CPU on the phone and the Quest is not
+measured; if the Quest cannot carry the redraw, the way out is to keep the measure and move the Quest's picture
+layer (its quad's pose) instead of redrawing the pixels. The lines marked `shortcut:` in
+`stabilize.cpp` (the peak line, the agreement) are first guesses from these recordings.
 
 ## Two antennas
 

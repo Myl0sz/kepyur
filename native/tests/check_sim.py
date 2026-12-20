@@ -59,6 +59,18 @@ def analog(sim):
     st, _ = run(sim, ['--watch', '%.1f' % p[0]['mhz'], '--antennas', 'best'], 6, **env)
     check(st['antennas'] == 2 and st['video']['locked'] and len(st.get('ant_snr_db', [])) == 2 and st.get('ant_active') in (0, 1),
           'best: locked, per-antenna SNR %s, receiving %s' % (st.get('ant_snr_db'), st.get('ant_active')), st)
+    # Stabilize: the picture steadied (zoomed, so not the plain picture's bytes), in whole fields even where strips
+    # are asked for: the latency's `field` stage is a whole field's (7.9 ms NTSC), not a strip's (1 ms)
+    fb = 720 * 484 * 4
+    st, plain = run(sim, ['--watch', '%.1f' % p[0]['mhz'], '--frames', '--strips'], 6, **env)
+    check(st['video']['locked'] and st['latency']['field'] < 3 and len(plain) > 100 * fb,
+          'strips: the field stage is %.1f ms' % st['latency']['field'], st)
+    st, steady = run(sim, ['--watch', '%.1f' % p[0]['mhz'], '--frames', '--strips', '--stabilize'], 6, **env)
+    a, b = plain[100 * fb:101 * fb], steady[100 * fb:101 * fb]
+    differ = sum(abs(x - y) > 24 for x, y in zip(a[1::64], b[1::64])) / (len(a) / 64)
+    check(st['video']['locked'] and st['video']['fps'] >= 45 and st['latency']['field'] > 5 and len(steady) > 100 * fb and differ > 0.1,
+          'stabilize: locked, %.0f fps, the field stage is %.1f ms, decode %.1f ms, %.0f %% of the picture changed'
+          % (st['video']['fps'], st['latency']['field'], st['latency']['decode'], 100 * differ), st)
     # a retune to nothing (5880 MHz: noise): its first status (~0.5 s in) is not the last channel's lock
     st, _ = run(sim, ['--watch', '%.1f' % p[0]['mhz'], '--retune', '4.45', '5880'], 7, **env)
     before = [s for s in LINES if s.get('watch', {}).get('mhz') != 5880]

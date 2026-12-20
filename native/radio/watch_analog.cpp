@@ -176,7 +176,7 @@ void Radio::watch_analog(Bank &b) {
   if (req_centre > 0 && b.centre_hz != req_centre) return;
   if (!_fe || b.fs != _fe_fs || b.shift_hz != _fe_shift) {
     _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, [this](const Frame &f) { on_frame(f); }, DecoderOpts{},
-                                     PictureOpts{.comb = _watch_comb.load(), .strips = _strips.load()});
+                                     PictureOpts{.comb = _watch_comb.load(), .strips = _strips.load() && !_stabilize.load()});
     _fe_fs = b.fs;
     _fe_shift = b.shift_hz;
     _repair.new_stream();
@@ -279,11 +279,12 @@ void Radio::decode_analog_loop() {
       for (auto &s : _lat_sum) s = 0;
       _lat_n = 0;
       grade.reset(), _picture_poor = false;
+      _steady_on = false;  // another stream: the stabilizer starts over
     }
     _lat_blk[0] = blk.usb_q_ms, _lat_blk[1] = blk.demod_ms;
     _lat_blk[2] = std::chrono::duration<float, std::milli>(ta - blk.t_done).count();
     _lat_t = ta;
-    cur->set_picture({.comb = _watch_comb.load(), .strips = _strips.load()});
+    cur->set_picture({.comb = _watch_comb.load(), .strips = _strips.load() && !_stabilize.load()});
     cur->decode(blk.d);
     busy += std::chrono::duration<double>(Clock::now() - ta).count();
     if (const int64_t now = now_ms(); now - graded_ms >= 100) {  // the sync's noise, 10 times a second (0: not known)
@@ -319,6 +320,14 @@ void Radio::decode_analog_loop() {
 
 // Decode thread, from inside decode(): a frame is complete. The block in hand carried the end of its field.
 void Radio::on_frame(const Frame &f) {
+  // Stabilize: a whole field goes on steadied (strips are off with it, but one on its way may still come: as it is).
+  // Ahead of the latency's reading, so its time is in `decode`.
+  const uint8_t *steadied = nullptr;
+  if (_stabilize && f.y0 == 0 && f.finished()) {
+    if (!_steady_on) _steady.reset();
+    steadied = _steady.step(f.data, f.width, f.height, _picture_poor, static_cast<float>((f.std->field_lines + 0.5) * f.std->T_us * 1e-6));
+  }
+  _steady_on = steadied != nullptr;
   for (int i = 0; i < 3; i++) _lat_sum[i] += _lat_blk[i];
   _lat_sum[3] += std::chrono::duration<double, std::milli>(Clock::now() - _lat_t).count();
   // the field went out when the next one's vertical sync began: its lines are from (lines a field - its first line) down
@@ -327,7 +336,11 @@ void Radio::on_frame(const Frame &f) {
   const bool strip = f.y1 - f.y0 < f.height;
   _lat_sum[4] += (strip ? (f.y1 - f.y0) / 4.0 : f.std->field_lines + 0.5 - f.std->window.first_line - f.std->window.lines / 2.0) * f.std->T_us / 1e3;
   _lat_n++;
-  if (_live) _frames(f);
+  if (!_live) return;
+  if (!steadied) return _frames(f);
+  Frame g = f;
+  g.data = steadied;
+  _frames(g);
 }
 
 void Radio::scan_analog(Bank &b) {

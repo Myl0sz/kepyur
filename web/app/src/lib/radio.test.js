@@ -43,6 +43,7 @@ test('connect_happy_path', async () => {
   expect(s.app.state).toBe(AppState.RUNNING);
   expect(s.worker.sent).toContain('diversity 1');
   expect(s.worker.sent).toContain('comb 0');
+  expect(s.worker.sent).toContain('stabilize 0');
   expect(s.worker.sent).toContain('watchrate 2'); // 20 MS/s unless Settings' Analog at 40 MS/s is on
   expect(s.app.channels.length).toBeGreaterThan(0);
 });
@@ -104,6 +105,16 @@ test('setting_change_rewatches', async () => {
   await s.app.setPref('diversity', 'best');
   expect(s.worker.sent).toEqual(['diversity 2', 'watch 5695000000']);
   expect(s.prefs.diversity).toBe('best');
+});
+
+test('stabilize_changes_without_a_new_watch', async () => {
+  const s = setup();
+  await s.app.connect(false);
+  s.worker.emit({ ev: 'status', st: { mode: 'watch', watch: { mhz: 5695, name: 'R2', locked: true }, pilots: [] } });
+  s.worker.sent.length = 0;
+  await s.app.setPref('stabilize', true);
+  expect(s.worker.sent).toEqual(['stabilize 1']); // from the next field: the decoder is not rebuilt
+  expect([s.prefs.stabilize, s.app.settings.stabilize]).toEqual([true, true]);
 });
 
 // ---- unplug and replug (Task 11) ----
