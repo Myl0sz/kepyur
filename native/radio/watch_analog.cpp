@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <tuple>
 
 #include "log.h"
 #include "radio.h"
@@ -26,7 +27,7 @@ void Radio::reset_analog() {
 
 // Watch at 20 MS/s: half the samples of 40, and a bank has 390 us to be shipped in instead of 185, which no host
 // has missed (at 40 a phone drawing by GPU was late 50 times a minute, 2026-12-03). 40 MS/s is a setting
-// (set_watch_rate), with its fallback to 20 (watch_fault) and not on USB 2: there the chip is tuned beside the carrier
+// (set_watch_rate), or Auto's start (rules.h AutoRate), and not on USB 2: there the chip is tuned beside the carrier
 // (rules.h analog_centre), its DC out of the picture. Both on a 40 MHz channel: at 20 MHz width the OFDM
 // CCA/AGC froze the LA in 120-sample runs (wifi-sdr RxSettings::wide). At 20 MS/s wifi-sdr gives the stream the
 // chip's 20 MHz receive filter, but only at a fixed gain (Auto is one: analog_gain.h AnalogGain); with the chip's own
@@ -46,7 +47,9 @@ int Radio::begin_watch_analog() {
   _snr_db = -1;
   _vstats = {}, _fps = 0;  // the last channel's lock until the new decoder's first second: not this one's
   _picture_poor = false;
-  return (_fallback || !_superspeed) && _watch_rate == 1 ? 2 : _watch_rate;
+  _narrow_centre = 0, _placed_spectrum = _placed_lock = false;
+  const int rate = _watch_rate == kRateAuto ? _auto.rate_sel() : _watch_rate;
+  return !_superspeed && rate == 1 ? 2 : rate;
 }
 
 // out_b: path B beside it (the 8812BU's word carries both antennas: wifi-sdr stream_cu.h).
@@ -78,25 +81,34 @@ void Radio::unpack(const Bank &b, std::vector<cf> &out, std::vector<cf> *out_b) 
   }
 }
 
-// A stream restart during a watch. At 40 MS/s, three of them within 5 s (rules.h FaultWindow) switch the watch to
-// 20 MS/s for the rest of the session; true when it
-// did (the bank in hand is from the old stream). A link that cannot carry 40 MS/s restarts every 0.2-0.3 s
-// (Chrome's WebUSB: ~14k transfers/s against the 24.4k needed); a healthy one runs minutes without one. (Only
-// with the 40 MS/s setting: a watch is at 20 MS/s unless asked otherwise.)
+// A stream restart during a watch. In Auto, three of them within 5 s (rules.h AutoRate) step the watch down a rate
+// for the rest of the session; true when it did (the bank in hand is from the old stream). A link that cannot carry
+// 40 MS/s restarts every 0.2-0.3 s (Chrome's WebUSB: ~14k transfers/s against the 24.4k needed); a healthy one runs
+// minutes without one. A fixed rate stays where it was put.
 bool Radio::watch_fault(double hz) {
   {
     const int64_t t = now_ms();
     std::lock_guard<std::mutex> l(_m);
     _faults.add(t);
-    if (_fe_fs != 40e6 || !_faults.unstable(t)) return false;
-    _fallback = true;
+    if (_watch_rate != kRateAuto || !_auto.restart(t)) return false;
+  }
+  auto_step(hz);
+  return true;
+}
+
+void Radio::auto_step(double hz) {
+  int rate;
+  std::string why;
+  {
+    std::lock_guard<std::mutex> l(_m);
+    rate = _auto.rate_sel();
+    why = _auto.why();
     _faults.clear();
   }
-  KP_LOGW("radio: 40 MS/s restarted 3 times in 5 s: watching at 20 MS/s from now on");
+  KP_LOGW("radio: Auto: %s: %.0f MS/s from now on", why.c_str(), wsdr::Receiver::rate_of(rate) / 1e6);
   _fe.reset();
   _gen_seen = ~0u;
-  tune(hz, 2);
-  return true;
+  tune(hz, !_superspeed && rate == 1 ? 2 : rate);
 }
 
 // Auto gain (analog_gain.h AnalogGain, fpvDROID's GainControl::watch as kepyur has it): the watched stream's size,
@@ -253,6 +265,52 @@ void Radio::watch_analog(Bank &b) {
                          std::chrono::duration<float, std::milli>(t_done - t_in).count(), t_done});
   }
   _dqcv.notify_one();
+  place_narrow(req);
+}
+
+// A 10 MS/s watch: the chip's 10 MHz channel (flat to +-4.4 MHz, on the 5 MHz grid) placed again where the video
+// lies, once by the stream's own spectrum (the first placement had only the scan's hump, or only the carrier), then
+// once by the decoder's levels after a solid lock (rules.h level_swing, levels_trusted). Each moves the chip only where another grid point holds the span better; the carrier watched stays the
+// same, and the decoder is built again for the new shift: one glitch.
+void Radio::place_narrow(double hz) {
+  const int64_t t = now_ms();
+  if (_fe_fs != 10e6 || t - _place_t_ms < 1000) return;
+  _place_t_ms = t;
+  double lo = 0, hi = 0, centre;
+  const char *why = nullptr;
+  {
+    std::lock_guard<std::mutex> l(_m);
+    centre = _req_centre;
+    if (!_placed_spectrum) {
+      if (const CarrierSpan::Span sp = _fe->span(); sp.found()) {
+        _placed_spectrum = true;
+        std::tie(lo, hi) = seen_span(hz + sp.lo * 1e6, hz + sp.hi * 1e6, centre, hz);
+        why = "the spectrum";
+      }
+    }
+    if (!why && !_placed_lock) {
+      const DecoderStats &st = _vstats;
+      if (levels_trusted(st.acquiring, st.lock_recent, st.sync_snr)) {
+        _placed_lock = true;
+        const auto [a, b] = level_swing(st.tip, st.blank, st.sign, std::strcmp(st.std_name, "PAL") == 0);
+        lo = hz + a * 1e6, hi = hz + b * 1e6, why = "the picture's levels";
+      }
+    }
+  }
+  if (!why) return;
+  const double c = narrow_centre(lo, hi);
+  if (c == centre) {
+    KP_LOGI("radio: 10 MS/s: the chip stays at %.0f MHz for %.1f..%.1f MHz (%s)", c / 1e6, lo / 1e6, hi / 1e6, why);
+    return;
+  }
+  KP_LOGI("radio: 10 MS/s: the chip to %.0f MHz for %.1f..%.1f MHz (%s)", c / 1e6, lo / 1e6, hi / 1e6, why);
+  {
+    std::lock_guard<std::mutex> l(_m);
+    _narrow_centre = c;
+  }
+  _fe.reset();
+  _gen_seen = ~0u;
+  tune(hz, 3);
 }
 
 void Radio::decode_analog_loop() {
@@ -408,6 +466,7 @@ void Radio::scan_analog_done() {
     pl.name = ch ? ch->name : "";
     pl.std_name = vc.std_name;
     pl.snr_db = h.snr_db;
+    pl.width_hz = h.width_hz;
     pl.seen_ms = now_ms();
     found.push_back(pl);
   }

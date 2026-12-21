@@ -90,6 +90,10 @@ public:
   // ... and that filter as the samples about to come went through it (FrontEnd::decode, ahead of each block): what
   // it took of the colour is given back, unless that is switched off (DecoderOpts::filter_colour).
   void filtered_by(ChannelFilter::Shape f) { filter_colour.set_filter(o.filter_colour ? f : ChannelFilter::Shape{}); }
+  // The adapter's 10 MHz channel is in front, its centre at dc_mhz (FilterColour::set_chip): likewise given back.
+  void chip_filter(float dc_mhz) {
+    if (o.filter_colour) filter_colour.set_chip(dc_mhz);
+  }
 
   // A block of discriminator output, MHz.
   // Each piece of up to kPiece samples goes through in two passes. First the filters over the whole piece
@@ -807,7 +811,8 @@ private:
 
 // ---- front end: its two halves made, and decode()'s (demod()'s is in demod.cpp) --------------------------
 FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderOpts &o, const PictureOpts &p)
-    : _fs_in(fs_in), _fs_out(fs_in >= 40e6 ? fs_in / 2 : fs_in), _decimate(fs_in >= 40e6), _picture(p) {
+    : _fs_in(fs_in), _fs_out(fs_in >= 40e6 ? fs_in / 2 : fs_in < 20e6 ? fs_in * 2 : fs_in),
+      _fs_mix(fs_in < 20e6 ? fs_in * 2 : fs_in), _decimate(fs_in >= 40e6), _interpolate(fs_in < 20e6), _picture(p) {
   for (int i = 0; i < kHb; i++) {
     const int k = i - kHb / 2;
     const double w = 0.5 - 0.5 * std::cos(2 * M_PI * (i + 0.5) / kHb);
@@ -816,9 +821,12 @@ FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderO
   _wr.assign(kHb + kTab, 0.f);
   _wi.assign(kHb + kTab, 0.f);
   for (auto *v : {&_er, &_ei, &_cr, &_ci, &_yr, &_yi}) v->assign(kTab / 2 + 2 * kHb + 8, 0.f);
+  _uxr.assign(kHb / 2, 0.f);
+  _uxi.assign(kHb / 2, 0.f);
   _dec = new Decoder(_fs_out, std::move(sink), o, _picture);
   // (the filter goes by the hold's measure of the sync's noise: without the hold there is none)
   if (o.channel_filter && o.hold) _chan = new ChannelFilter(_fs_out, fs_in, shift_hz, o.channel_filter_in);
+  if (_interpolate) _dec->chip_filter(static_cast<float>(-shift_hz / 1e6));  // (10 MS/s: the 10 MHz channel)
   set_shift(shift_hz);
 }
 
@@ -826,6 +834,8 @@ FrontEnd::~FrontEnd() {
   delete _chan;
   delete _dec;
 }
+
+CarrierSpan::Span FrontEnd::span() const { return _chan ? _chan->span() : CarrierSpan::Span{}; }
 
 DecoderStats FrontEnd::stats() const {
   DecoderStats s = _dec->stats();

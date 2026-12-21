@@ -48,6 +48,19 @@ static void test_scan_merge_rule() {
   assert(an.size() == 2);
 }
 
+// The hump's width (a 10 MS/s watch places the chip by it) comes with the sighting the list keeps.
+static void test_merge_keeps_the_hump_width() {
+  std::vector<Pilot> list;
+  Pilot p = A(5769e6, 30, 1000);
+  p.width_hz = 7e6;
+  merge_pilots(list, {p});
+  assert(list.size() == 1 && list[0].width_hz == 7e6);
+  Pilot q = A(5770e6, 29, 2000);
+  q.width_hz = 6e6;
+  merge_pilots(list, {q});
+  assert(list.size() == 1 && list[0].width_hz == 6e6);
+}
+
 static void test_scan_prefers_watched_over_best() {
   std::vector<Pilot> list;
   merge_pilots(list, {A(5658e6, 40, kNow), A(5769e6, 20, kNow)});
@@ -125,6 +138,121 @@ static void test_fault_window() {
   assert(!f.unstable(7001));
   f.clear();
   assert(!f.unstable(2000));
+}
+
+static void test_auto_starts_at_forty() {
+  AutoRate a;
+  assert(a.rate_sel() == 1);
+}
+
+static void test_auto_steps_on_one_percent_drops() {
+  AutoRate a;
+  a.tuned(0);
+  assert(!a.counts(4000, 10000, 0));                         // quiet until 3000: this is the window's start
+  assert(!a.counts(9000, 34000, 200));                       // 200 of 24000: 0.8 %
+  assert(a.counts(10000, 39000, 400) && a.rate_sel() == 2);  // 400 of 29000 in the last 5 s: 1.4 %
+}
+
+// The adapter reopened: wifi-sdr's counts start again from 0. Not a huge share of drops: a new window.
+static void test_auto_counts_going_back_start_over() {
+  AutoRate a;
+  a.tuned(0);
+  assert(!a.counts(4000, 10000, 500));
+  assert(!a.counts(9000, 34000, 0) && !a.counts(14000, 58000, 100) && a.rate_sel() == 1);
+}
+
+static void test_auto_quiet_after_tune_ignores_drops() {
+  AutoRate a;
+  a.tuned(0);
+  assert(!a.counts(1000, 1000, 900) && !a.counts(2000, 2000, 1900) && a.rate_sel() == 1);
+}
+
+static void test_auto_steps_on_three_restarts_in_five_seconds() {
+  AutoRate a;
+  a.tuned(0);
+  assert(!a.restart(4000) && !a.restart(6000));
+  assert(a.restart(8500) && a.rate_sel() == 2);
+  AutoRate b;
+  b.tuned(0);
+  assert(!b.restart(4000) && !b.restart(6000) && !b.restart(9500));  // 5.5 s apart: no step
+}
+
+static void test_auto_steps_on_two_jams_in_thirty_seconds() {
+  AutoRate a;
+  a.tuned(0);
+  assert(!a.jam(1000));  // a jam counts in the quiet time too
+  assert(a.jam(25000) && a.rate_sel() == 2);
+  assert(!a.jam(60000) && a.jam(80000) && a.rate_sel() == 3);
+}
+
+static void test_auto_stops_at_ten() {
+  AutoRate a;
+  a.tuned(0);
+  a.jam(1000), a.jam(2000), a.jam(3000), a.jam(4000);
+  assert(a.rate_sel() == 3 && !a.jam(5000) && !a.jam(6000));
+}
+
+static void test_auto_reset_goes_back_to_forty() {
+  AutoRate a;
+  a.tuned(0);
+  a.jam(1000);
+  a.jam(2000);
+  a.reset();
+  assert(a.rate_sel() == 1 && !a.jam(3000));
+}
+
+static void test_narrow_centre_on_the_grid() {
+  assert(narrow_centre(5769e6, 5769e6) == 5770e6);  // R4, carrier only
+  assert(narrow_centre(5658e6, 5658e6) == 5660e6);  // R1
+  assert(narrow_centre(5765e6, 5773e6) == 5770e6);  // 8 MHz wide: 0.6 MHz out at 5770 (5765.6..5774.4), 3.6 at 5765
+  const double c = narrow_centre(5764e6, 5771e6);   // 1.6 out either way
+  assert(c == 5765e6 || c == 5770e6);
+  assert(narrow_centre(5762e6, 5770e6) == 5765e6);  // 0.6 MHz out at 5765, 3.6 at 5770
+  assert(narrow_centre(5750e6, 5770e6) == 5760e6);  // wider than 8.8: the middle's nearest
+}
+
+// The swing from the decoder's levels (the right way up, as sync_levels.h keeps them) in MHz from the carrier.
+static void test_level_swing_both_ways_up() {
+  const auto [lo, hi] = level_swing(-2.0, -0.9, 1, false);  // NTSC upright: tip to 3.5 depths above it
+  assert(std::fabs(lo + 2.0) < 1e-6 && std::fabs(hi - 1.85) < 1e-6);
+  const auto [ilo, ihi] = level_swing(-3.0, -1.86, -1, false);  // upside down: the tip at +3 MHz, white below it
+  assert(std::fabs(ihi - 3.0) < 1e-6 && std::fabs(ilo + 0.99) < 1e-6);
+  const auto [plo, phi] = level_swing(-2.0, -1.0, 1, true);  // PAL: 10/3 depths
+  assert(std::fabs(plo + 2.0) < 1e-6 && std::fabs(phi - 4.0 / 3) < 1e-6);
+  // levels that leave the carrier out (the decoder on a video folded in from past the channel): the carrier kept in
+  const auto [flo, fhi] = level_swing(4.0, 5.6, 1, false);
+  assert(flo == 0 && std::fabs(fhi - 9.6) < 1e-6);
+}
+
+// Levels a placement may go by: locked, and a sync as clean as the app calls an ok picture.
+static void test_levels_trusted_only_when_clean() {
+  assert(levels_trusted(false, 0.95f, 12));
+  assert(!levels_trusted(false, 0.95f, 6));  // below the poor-picture line's neighbourhood: levels pulled in
+  assert(!levels_trusted(true, 0.95f, 12) && !levels_trusted(false, 0.8f, 12));
+}
+
+// At 10 MS/s the spectrum shows only +-4 MHz of the chip's centre. A span that runs to one edge goes on past it: taken
+// as kTypicalSwing long, so a video mostly below the chip moves it down a step; one that fills both edges stays.
+static void test_seen_span_runs_past_an_edge() {
+  {
+    const auto [lo, hi] = seen_span(5766e6, 5770e6, 5770e6, 5768e6);  // the visible edge 5766: the video goes on below
+    assert(lo == 5770e6 - kTypicalSwing && hi == 5770e6);
+    assert(narrow_centre(lo, hi) == 5765e6);
+  }
+  {
+    const auto [lo, hi] = seen_span(5767e6, 5772e6, 5770e6, 5769e6);  // inside: as seen
+    assert(lo == 5767e6 && hi == 5772e6);
+  }
+  {
+    const auto [lo, hi] = seen_span(5766e6, 5774e6, 5770e6, 5769e6);  // both edges: nothing to go by
+    assert(lo == 5766e6 && hi == 5774e6 && narrow_centre(lo, hi) == 5770e6);
+  }
+  {
+    // energy at the edge far from the carrier (a video folded in from beyond the channel): the carrier is in the
+    // swing, so the chip does not run off from it (sim, 2026-12-21: 5775 -> 5780 for a carrier at 5773)
+    const auto [lo, hi] = seen_span(5776.9e6, 5779e6, 5775e6, 5773e6);
+    assert(lo == 5773e6 && narrow_centre(lo, hi) == 5775e6);
+  }
 }
 
 static void test_snr_bars() {
@@ -257,6 +385,7 @@ int main() {
   test_scan_nothing_keeps_watched_channel();
   test_scan_best_first();
   test_scan_merge_rule();
+  test_merge_keeps_the_hump_width();
   test_scan_prefers_watched_over_best();
   test_scan_old_pilots_not_auto_watched();
   test_scan_back_to_blind_watch();
@@ -264,6 +393,18 @@ int main() {
   test_scan_keeps_channel_still_there();
   test_snr_bars();
   test_fault_window();
+  test_auto_starts_at_forty();
+  test_auto_steps_on_one_percent_drops();
+  test_auto_quiet_after_tune_ignores_drops();
+  test_auto_counts_going_back_start_over();
+  test_auto_steps_on_three_restarts_in_five_seconds();
+  test_auto_steps_on_two_jams_in_thirty_seconds();
+  test_auto_stops_at_ten();
+  test_auto_reset_goes_back_to_forty();
+  test_narrow_centre_on_the_grid();
+  test_level_swing_both_ways_up();
+  test_levels_trusted_only_when_clean();
+  test_seen_span_runs_past_an_edge();
   test_picture_grade();
   std::puts("radio_unit: ok");
   return 0;

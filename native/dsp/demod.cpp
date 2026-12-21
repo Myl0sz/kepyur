@@ -1,7 +1,8 @@
 // kepyur front end, demod()'s half: IQ at the stream's rate in, discriminator output (MHz) out. See video.h.
 // Block-wise and branch-free so the compiler vectorises it (the spike's per-sample loop used a whole
 // phone core at 40 MS/s). Per chunk of <= kTab samples: DC removal (block mean, smoothed), mix by a
-// precomputed rotation table, halfband /2 over a work array with 22 samples of history, the channel filter while
+// precomputed rotation table, halfband /2 over a work array with 22 samples of history (or, at 10 MS/s, x2 before
+// all of it), the channel filter while
 // the sync is noisy (channel_filter.h, fpvDROID's), discriminator.
 #include <algorithm>
 #include <cmath>
@@ -23,11 +24,11 @@ void FrontEnd::tune(double hz) {
   _tr.resize(kTab);
   _ti.resize(kTab);
   for (int i = 0; i < kTab; i++) {
-    const double a = -2 * M_PI * hz / _fs_in * i;
+    const double a = -2 * M_PI * hz / _fs_mix * i;
     _tr[i] = static_cast<float>(std::cos(a));
     _ti[i] = static_cast<float>(std::sin(a));
   }
-  const double a = -2 * M_PI * hz / _fs_in * kTab;
+  const double a = -2 * M_PI * hz / _fs_mix * kTab;
   _stepN = cf(static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a)));
   _rot = cf(1, 0);
 }
@@ -46,8 +47,41 @@ inline float atan2_bf(float y, float x) {
 }
 }  // namespace
 
+// x2: zeros between the samples, through the halfband (twice its taps). Its odd places are zero but the centre, so each
+// input sample gives one output that is itself (kHb / 4 + 0.5 samples back) and one between, from the even places,
+// which are the same from both ends: six products for each, over I and Q as straight arrays so they vectorise.
+void FrontEnd::bring_up(const cf *x, size_t n) {
+  constexpr int D = kHb / 2;
+  _uxr.resize(D + n), _uxi.resize(D + n), _umr.resize(n), _umi.resize(n);
+  for (size_t i = 0; i < n; i++) _uxr[D + i] = x[i].real(), _uxi[D + i] = x[i].imag();
+  const float *__restrict ur = _uxr.data() + D, *__restrict ui = _uxi.data() + D;
+  float *__restrict mr = _umr.data(), *__restrict mi = _umi.data();
+  float h[D / 2 + 1];
+  for (int t = 0; t <= D / 2; t++) h[t] = 2 * _h[2 * t];
+  for (size_t m = 0; m < n; m++) {
+    float ar = 0, ai = 0;
+    for (int t = 0; t <= D / 2; t++) {
+      ar += h[t] * (ur[m - t] + ur[m - (D - t)]);
+      ai += h[t] * (ui[m - t] + ui[m - (D - t)]);
+    }
+    mr[m] = ar, mi[m] = ai;
+  }
+  _up.resize(2 * n);
+  for (size_t m = 0; m < n; m++) {
+    _up[2 * m] = cf(mr[m], mi[m]);
+    _up[2 * m + 1] = cf(ur[m - kHb / 4], ui[m - kHb / 4]);
+  }
+  std::copy(_uxr.end() - D, _uxr.end(), _uxr.begin()), _uxr.resize(D);
+  std::copy(_uxi.end() - D, _uxi.end(), _uxi.begin()), _uxi.resize(D);
+}
+
 void FrontEnd::demod(const cf *xs, size_t n, std::vector<float> &out) {
   out.clear();
+  if (_interpolate) {
+    bring_up(xs, n);
+    xs = _up.data();
+    n = _up.size();
+  }
   // the channel filter as decode() last wanted it: its middle goes to 0 (the mixer), and comes back onto the
   // discriminator's output below
   if (_chan && _chan->retune()) tune(_shift + _chan->centre() * 1e6);
