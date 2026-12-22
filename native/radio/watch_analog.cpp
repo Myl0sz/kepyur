@@ -490,7 +490,7 @@ void Radio::scan_analog(Bank &b) {
       if (std::fabs(off) > kEdge) continue;
       const float excess = std::max(channel_excess_db(smoothed, kFs, off),
                                     channel_excess_db(smooth_b, kFs, off));
-      if (excess < 1.5f) continue;
+      if (excess < 2.5f) continue;
       auto same = std::find_if(_humps.begin(), _humps.end(),
                                [&](const Hump &h) { return std::fabs(h.offset_hz - off) < 2e6; });
       if (same == _humps.end()) _humps.push_back(Hump{off, 10e6, excess, excess});
@@ -517,7 +517,7 @@ void Radio::scan_analog_done() {
   std::vector<Pilot> found;
   for (const auto &h : _humps) {
     const double mhz = (centre + h.offset_hz) / 1e6;
-    KP_LOGI("scan: %.1f MHz hump %+.2f MHz (%.1f MHz wide, %.1f dB) -> trying watch", centre / 1e6,
+    KP_LOGI("scan: %.1f MHz hump %+.2f MHz (%.1f MHz wide, %.1f dB) -> candidate", centre / 1e6,
             h.offset_hz / 1e6, h.width_hz / 1e6, h.snr_db);
     Pilot pl;
     pl.hz = mhz * 1e6;
@@ -529,9 +529,10 @@ void Radio::scan_analog_done() {
     pl.seen_ms = now_ms();
     found.push_back(pl);
   }
+  const bool last = scan_next();
   _cap.clear();
   _cap_b.clear();
-  scan_found(found, true);
+  scan_found(found, last);
 }
 
 void Radio::tick_analog() {
