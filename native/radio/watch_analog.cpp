@@ -430,7 +430,8 @@ void Radio::scan_analog(Bank &b) {
   }
   if (_cap.size() < _cap_need) return;
   if (_cap_need < static_cast<size_t>(kCapture * kFs)) {
-    // spectrum first: a step with no candidate is done now; otherwise keep capturing for the sync check
+    // Keep a full capture even when the spectrum gate finds no hump. A weak or unusual analog signal
+    // can still lock the video decoder at one of the standard FPV channel frequencies.
     std::vector<cf> x(_cap.size());
     for (size_t i = 0; i < _cap.size(); i++) x[i] = cf(_cap[i].real(), _cap[i].imag());
     Psd psd(1024);
@@ -442,10 +443,8 @@ void Radio::scan_analog(Bank &b) {
       _band.add(smoothed, kFs, _cap_centre, kEdge, now_ms());
     }
     _humps = find_humps(db, kFs, kEdge);
-    if (!_humps.empty()) {
-      _cap_need = static_cast<size_t>(kCapture * kFs);
-      return;
-    }
+    _cap_need = static_cast<size_t>(kCapture * kFs);
+    return;
   }
   scan_analog_done();
 }
@@ -453,15 +452,17 @@ void Radio::scan_analog(Bank &b) {
 void Radio::scan_analog_done() {
   const double centre = _cap_centre;  // the samples are centred on the hardware centre, not the request
   const bool last = scan_next();
-  std::vector<cf> x(_humps.empty() ? 0 : _cap.size());
+  std::vector<cf> x(_cap.size());
   for (size_t i = 0; i < x.size(); i++) x[i] = cf(_cap[i].real(), _cap[i].imag());
   std::vector<Pilot> found;
+  std::vector<double> checked_offsets;
   for (const auto &h : _humps) {
     const auto vc = check_video(x.data(), x.size(), kFs, h.offset_hz);
     const double mhz = (centre + h.offset_hz) / 1e6;
     KP_LOGI("scan: %.1f MHz hump %+.2f MHz (%.1f MHz wide, %.1f dB) -> %s %s lock %.2f", centre / 1e6,
             h.offset_hz / 1e6, h.width_hz / 1e6, h.snr_db, vc.video ? "VIDEO" : "no video", vc.std_name, vc.lock);
     if (!vc.video) continue;
+    checked_offsets.push_back(h.offset_hz);
     Pilot pl;
     pl.hz = mhz * 1e6;
     const auto *ch = nearest_channel(mhz);
@@ -469,6 +470,31 @@ void Radio::scan_analog_done() {
     pl.std_name = vc.std_name;
     pl.snr_db = h.snr_db;
     pl.width_hz = h.width_hz;
+    pl.seen_ms = now_ms();
+    found.push_back(pl);
+  }
+  // The spectrum-derived centroid can be absent or biased on a weak signal. Try the known FPV
+  // channel centres that fall inside this capture as a fallback; the sync decoder is the final test.
+  for (const auto &ch : fpv_channels()) {
+    const double hz = ch.mhz * 1e6;
+    const double off = hz - centre;
+    if (std::fabs(off) > kEdge) continue;
+    if (std::any_of(checked_offsets.begin(), checked_offsets.end(),
+                    [&](double old) { return std::fabs(old - off) < 1e3; })) continue;
+    if (std::any_of(checked_offsets.begin(), checked_offsets.end(),
+                    [&](double old) { return std::fabs(old - off) < 2e6; })) continue;
+    checked_offsets.push_back(off);
+    const auto vc = check_video(x.data(), x.size(), kFs, off);
+    KP_LOGI("scan: %.1f MHz channel %s offset %+.2f MHz -> %s %s lock %.2f", centre / 1e6, ch.name,
+            off / 1e6, vc.video ? "VIDEO" : "no video", vc.std_name, vc.lock);
+    if (!vc.video) continue;
+    Pilot pl;
+    pl.hz = hz;
+    const auto *nearest = nearest_channel(ch.mhz);
+    pl.name = nearest ? nearest->name : ch.name;
+    pl.std_name = vc.std_name;
+    pl.snr_db = 0;
+    pl.width_hz = 0;
     pl.seen_ms = now_ms();
     found.push_back(pl);
   }
