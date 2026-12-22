@@ -70,7 +70,7 @@ std::vector<float> smooth_db(const std::vector<float> &db, double bin_hz);
 // The median of v (the upper one of an even count); 0 for none.
 float median_of(std::vector<float> v);
 
-// A hump in the spectrum that looks like an FM video carrier (3.5..24 MHz wide at floor + 6 dB).
+// A permissive candidate hump for the FM video sync check (2.5..26 MHz wide at floor + 3.5 dB).
 struct Hump {
   double offset_hz;  // centroid, relative to the stream centre
   double width_hz;

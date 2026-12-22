@@ -155,7 +155,10 @@ std::vector<Hump> find_humps(const std::vector<float> &db, double fs, double edg
   std::vector<float> sorted = sm;
   std::nth_element(sorted.begin(), sorted.begin() + n / 4, sorted.end());
   const float floor = sorted[n / 4];  // lower quartile: robust even when a wide signal fills much of the span
-  const float thr = floor + 6.f;
+  // Keep this deliberately permissive: this is only a candidate gate. The video sync check below
+  // rejects noise and non-video carriers, while a weak analog signal can have less than 6 dB of
+  // spectral contrast even when its sync is decodable after a longer capture.
+  const float thr = floor + 3.5f;
   std::vector<Hump> out;
   int i = 0;
   while (i < n) {
@@ -167,7 +170,7 @@ std::vector<Hump> find_humps(const std::vector<float> &db, double fs, double edg
     while (j < n && sm[j] > thr) j++;
     const double f0 = (i - n / 2) * bin, f1 = (j - 1 - n / 2) * bin;
     const double width = f1 - f0 + bin;
-    if (width >= 3.5e6 && width <= 24e6 && f0 > -edge_hz && f1 < edge_hz) {  // a VTX next to the phone: ~16 MHz
+    if (width >= 2.5e6 && width <= 26e6 && f0 > -edge_hz && f1 < edge_hz) {  // a VTX next to the phone: ~16 MHz
       double sw = 0, sf = 0;
       float pk = -1e9f;
       for (int k = i; k < j; k++) {
