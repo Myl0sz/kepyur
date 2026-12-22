@@ -18,6 +18,29 @@ constexpr double kCapture = 0.09;    // s of IQ per scan step (60 ms acquisition
 constexpr double kPsdSpan = 0.012;   // s of it for the spectrum
 constexpr int64_t kSnrEveryMs = 500;  // live SNR while watching (~2 % of a core at 20 MS/s)
 constexpr double kSnrSpan = 8e6;      // +- span the BW20 RX filter passes flat (-0.3 dB at 9.25 MHz, -3 at 10.25)
+
+// For each standard channel, compare its occupied 10 MHz with nearby bins outside the channel. This catches
+// weak/flat analog carriers whose spectrum does not form the strong, clean hump required by find_humps().
+float channel_excess_db(const std::vector<float> &db, double fs, double offset_hz) {
+  const double bin = fs / db.size();
+  double signal = 0;
+  size_t signal_n = 0;
+  std::vector<float> outside;
+  for (size_t i = 0; i < db.size(); i++) {
+    const double f = (static_cast<double>(i) - db.size() / 2.0) * bin;
+    if (std::fabs(f) > kEdge) continue;
+    const double d = std::fabs(f - offset_hz);
+    if (d <= 5e6) {
+      signal += std::pow(10.0, db[i] / 10.0);
+      signal_n++;
+    } else if (d >= 7e6 && d <= 14e6) {
+      outside.push_back(db[i]);
+    }
+  }
+  if (signal_n < 16 || outside.size() < 16) return -100.f;
+  const double floor = std::pow(10.0, median_of(std::move(outside)) / 10.0);
+  return static_cast<float>(10.0 * std::log10((signal / signal_n) / floor));
+}
 }  // namespace
 
 void Radio::reset_analog() {
@@ -459,6 +482,20 @@ void Radio::scan_analog(Bank &b) {
                                [&](const Hump &a) { return std::fabs(a.offset_hz - h.offset_hz) < 2e6; });
       if (same == _humps.end()) _humps.push_back(h);
       else if (h.snr_db > same->snr_db) *same = h;
+    }
+    const auto smooth_b = smooth_db(db_b, kFs / db_b.size());
+    for (const auto &ch : fpv_channels()) {
+      const double hz = ch.mhz * 1e6;
+      const double off = hz - _cap_centre;
+      if (std::fabs(off) > kEdge) continue;
+      const float excess = std::max(channel_excess_db(smoothed, kFs, off),
+                                    channel_excess_db(smooth_b, kFs, off));
+      if (excess < 1.5f) continue;
+      auto same = std::find_if(_humps.begin(), _humps.end(),
+                               [&](const Hump &h) { return std::fabs(h.offset_hz - off) < 2e6; });
+      if (same == _humps.end()) _humps.push_back(Hump{off, 10e6, excess, excess});
+      else if (excess > same->snr_db) *same = Hump{off, 10e6, excess, excess};
+      KP_LOGI("scan: %.1f MHz channel %s energy %.1f dB over local floor", _cap_centre / 1e6, ch.name, excess);
     }
     std::stable_sort(_humps.begin(), _humps.end(), [](const Hump &a, const Hump &b) {
       return a.snr_db > b.snr_db;
