@@ -200,6 +200,8 @@ private:
   // while the PLL freewheels moves the line grid onto them within a few lines.
   int miss_run = 0, stray_run = 0;
   double last_stray = -1;
+  int calm_n = 0;  // hsyncs followed since the grid was last put on the signal (on_hsync's two speeds)
+  double last_err = 0;  // how far from where it was due the last hsync followed was (on_hsync: a signal that has moved)
   uint64_t rephases = 0;
   // fpvDROID: lock quality over a sliding window of lines (the spike counted since acquisition)
   static constexpr int kRecent = 1024;
@@ -491,6 +493,7 @@ private:
     // sample j of the buffer is sample n - 1 - acq_n + j of the signal; an hsync is found a little before where
     // the fold has its edge (LineHold::ref)
     line_start = static_cast<double>(n - 1 - acq_n) + got.edge - hold.ref();
+    calm_n = 0;
     hold.acquired();
     KP_LOGI("video: acquired by the fold of the lines (%d of %d parts), tip %.2f blank %.2f MHz, line %.4f us -> %s",
             got.parts, kAcqParts, levels.tip, levels.blank, T / fs * 1e6, std_->name);
@@ -706,6 +709,7 @@ private:
     T = v.T;
     if (v.levels) levels.set(v.levels->tip, v.levels->blank);
     if (v.rephased) {  // the signal had moved, and the grid is on it again
+      calm_n = 0;
       rephases++;
       stream_epoch++;
       rhythm.doubt();
@@ -740,6 +744,7 @@ private:
   void on_hsync(double edge, double len) {
     if (line_start < 0) {
       line_start = edge;
+      calm_n = 0;
       return;
     }
     const double pred = line_start + T;
@@ -774,8 +779,21 @@ private:
         // hs_len follows the pulses a sixteenth of a sample at a time, whatever their length: one that something
         // ran into does not move it
         hs_len = hs_len > 0 ? hs_len + std::clamp(len - hs_len, -1.0, 1.0) * (1.0 / 16) : len;
-        ns = 0.6 * at + 0.4 * pred;
-        T = 0.995 * T + 0.005 * (ns - line_start);
+        // tinkerglass's calmer loop (SYNC.md, 2026-12-20): a sixteenth of the error into the line's start, and into
+        // the period a share that falls from 0.4 % to a sixteenth of that over the first lines; 15 % for the first
+        // 64 hsyncs after the grid was put on the signal, while the period is still rough. Each hsync's own error is
+        // mostly noise (and the level's sag within a field): following 60 % of it, as before, put that sideways
+        // into every line.
+        const double err = at - pred, b = std::max(0.004 * 32 / (32 + calm_n), 0.004 / 16);
+        // ... but two hsyncs running off the same way by more than noise moves one (0.25 us) are the signal having
+        // moved (a gap in the stream inside the window), and that is followed at once, as it was: at a sixteenth a
+        // step of 4 us left more than a field out of place.
+        const double far = 0.25e-6 * fs;
+        const bool moved = std::fabs(err) > far && std::fabs(last_err) > far && err * last_err > 0;
+        last_err = err;
+        ns = pred + (moved ? 0.6 : calm_n < 64 ? 0.15 : 1.0 / 16) * err;
+        T += b * err;
+        if (calm_n < 1 << 20) calm_n++;
       }
       miss_run = 0;
       stray_run = 0;
@@ -799,6 +817,7 @@ private:
       KP_LOGI("video: re-phased the line grid by %+.2f us at line %lld of the field, after %d lines without an hsync",
               std::remainder(edge - line_start, T) / fs * 1e6, line_in_field(), miss_run);
       line_start = edge;
+      calm_n = 0;
       line_low = 0;
       line_has_longrun = false;
       stray_run = 0;
