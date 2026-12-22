@@ -1,5 +1,5 @@
 // The analog half of the radio: its watch (demod on the DSP thread, the video decoder on a thread of its own)
-// and its scan step (a spectrum of 40 MHz, a sync check on every hump).
+// and its scan step (a spectrum of 40 MHz from both antenna paths).
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -408,6 +408,7 @@ void Radio::scan_analog(Bank &b) {
   if (_settle < 0) {
     _settle = kSettleBanks;
     _cap.clear();
+    _cap_b.clear();
     _cap_need = static_cast<size_t>(kPsdSpan * kFs);  // first just enough for the spectrum
     _humps.clear();
     std::lock_guard<std::mutex> l(_m);
@@ -418,7 +419,10 @@ void Radio::scan_analog(Bank &b) {
     _cap_last_seq = b.seq;
     return;
   }
-  if (!_cap.empty() && b.seq != _cap_last_seq + 1) _cap.clear();  // a gap: start the capture over
+  if (!_cap.empty() && b.seq != _cap_last_seq + 1) {
+    _cap.clear();
+    _cap_b.clear();  // a gap: start both antenna captures over together
+  }
   _cap_last_seq = b.seq;
   _cap_centre = b.centre_hz;
   const size_t ns = b.data.size() / 8;
@@ -427,79 +431,70 @@ void Radio::scan_analog(Bank &b) {
     uint64_t w;
     std::memcpy(&w, p + 8 * i, 8);
     _cap.emplace_back(static_cast<int16_t>(wsdr::la_i(w)), static_cast<int16_t>(wsdr::la_q(w)));
+    _cap_b.emplace_back(static_cast<int16_t>(wsdr::path_b_i(w, false)),
+                        static_cast<int16_t>(wsdr::path_b_q(w, false)));
   }
   if (_cap.size() < _cap_need) return;
   if (_cap_need < static_cast<size_t>(kCapture * kFs)) {
-    // Keep a full capture even when the spectrum gate finds no hump. A weak or unusual analog signal
-    // can still lock the video decoder at one of the standard FPV channel frequencies.
-    std::vector<cf> x(_cap.size());
-    for (size_t i = 0; i < _cap.size(); i++) x[i] = cf(_cap[i].real(), _cap[i].imag());
-    Psd psd(1024);
-    psd.add(x.data(), x.size());
-    const auto db = psd.db();
-    const auto smoothed = smooth_db(db, kFs / db.size());
+    // The spectrum is the signal detector. A detected hump starts an immediate watch attempt; no
+    // video sync check is needed here.
+    std::vector<cf> x(_cap.size()), xb(_cap_b.size());
+    for (size_t i = 0; i < _cap.size(); i++) {
+      x[i] = cf(_cap[i].real(), _cap[i].imag());
+      xb[i] = cf(_cap_b[i].real(), _cap_b[i].imag());
+    }
+    Psd psd_a(1024), psd_b(1024);
+    psd_a.add(x.data(), x.size());
+    psd_b.add(xb.data(), xb.size());
+    const auto db_a = psd_a.db();
+    const auto db_b = psd_b.db();
+    const auto smoothed = smooth_db(db_a, kFs / db_a.size());
     {
       std::lock_guard<std::mutex> l(_m);
       _band.add(smoothed, kFs, _cap_centre, kEdge, now_ms());
     }
-    _humps = find_humps(db, kFs, kEdge);
-    _cap_need = static_cast<size_t>(kCapture * kFs);
+    _humps = find_humps(db_a, kFs, kEdge);
+    for (const auto &h : find_humps(db_b, kFs, kEdge)) {
+      auto same = std::find_if(_humps.begin(), _humps.end(),
+                               [&](const Hump &a) { return std::fabs(a.offset_hz - h.offset_hz) < 2e6; });
+      if (same == _humps.end()) _humps.push_back(h);
+      else if (h.snr_db > same->snr_db) *same = h;
+    }
+    std::stable_sort(_humps.begin(), _humps.end(), [](const Hump &a, const Hump &b) {
+      return a.snr_db > b.snr_db;
+    });
+    if (!_humps.empty()) {
+      scan_analog_done();
+      return;
+    }
+    const bool last = scan_next();
+    _cap.clear();
+    _cap_b.clear();
+    if (last) scan_found({}, true);
     return;
   }
-  scan_analog_done();
 }
 
 void Radio::scan_analog_done() {
   const double centre = _cap_centre;  // the samples are centred on the hardware centre, not the request
-  const bool last = scan_next();
-  std::vector<cf> x(_cap.size());
-  for (size_t i = 0; i < x.size(); i++) x[i] = cf(_cap[i].real(), _cap[i].imag());
   std::vector<Pilot> found;
-  std::vector<double> checked_offsets;
   for (const auto &h : _humps) {
-    const auto vc = check_video(x.data(), x.size(), kFs, h.offset_hz);
     const double mhz = (centre + h.offset_hz) / 1e6;
-    KP_LOGI("scan: %.1f MHz hump %+.2f MHz (%.1f MHz wide, %.1f dB) -> %s %s lock %.2f", centre / 1e6,
-            h.offset_hz / 1e6, h.width_hz / 1e6, h.snr_db, vc.video ? "VIDEO" : "no video", vc.std_name, vc.lock);
-    if (!vc.video) continue;
-    checked_offsets.push_back(h.offset_hz);
+    KP_LOGI("scan: %.1f MHz hump %+.2f MHz (%.1f MHz wide, %.1f dB) -> trying watch", centre / 1e6,
+            h.offset_hz / 1e6, h.width_hz / 1e6, h.snr_db);
     Pilot pl;
     pl.hz = mhz * 1e6;
     const auto *ch = nearest_channel(mhz);
     pl.name = ch ? ch->name : "";
-    pl.std_name = vc.std_name;
+    pl.std_name = "?";
     pl.snr_db = h.snr_db;
     pl.width_hz = h.width_hz;
     pl.seen_ms = now_ms();
     found.push_back(pl);
   }
-  // The spectrum-derived centroid can be absent or biased on a weak signal. Try the known FPV
-  // channel centres that fall inside this capture as a fallback; the sync decoder is the final test.
-  for (const auto &ch : fpv_channels()) {
-    const double hz = ch.mhz * 1e6;
-    const double off = hz - centre;
-    if (std::fabs(off) > kEdge) continue;
-    if (std::any_of(checked_offsets.begin(), checked_offsets.end(),
-                    [&](double old) { return std::fabs(old - off) < 1e3; })) continue;
-    if (std::any_of(checked_offsets.begin(), checked_offsets.end(),
-                    [&](double old) { return std::fabs(old - off) < 2e6; })) continue;
-    checked_offsets.push_back(off);
-    const auto vc = check_video(x.data(), x.size(), kFs, off);
-    KP_LOGI("scan: %.1f MHz channel %s offset %+.2f MHz -> %s %s lock %.2f", centre / 1e6, ch.name,
-            off / 1e6, vc.video ? "VIDEO" : "no video", vc.std_name, vc.lock);
-    if (!vc.video) continue;
-    Pilot pl;
-    pl.hz = hz;
-    const auto *nearest = nearest_channel(ch.mhz);
-    pl.name = nearest ? nearest->name : ch.name;
-    pl.std_name = vc.std_name;
-    pl.snr_db = 0;
-    pl.width_hz = 0;
-    pl.seen_ms = now_ms();
-    found.push_back(pl);
-  }
   _cap.clear();
-  scan_found(found, last);
+  _cap_b.clear();
+  scan_found(found, true);
 }
 
 void Radio::tick_analog() {

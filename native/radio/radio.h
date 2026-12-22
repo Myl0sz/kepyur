@@ -1,5 +1,5 @@
 // kepyur radio: one RTL8812BU (wifi-sdr Receiver) + a DSP thread, for analog FPV video. Modes:
-//   scan   - sweep the analog FPV bands, list humps that pass a sync check, into one list of pilots.
+//   scan   - sweep the analog FPV bands on both antenna paths; a detected hump starts a watch attempt.
 //   watch  - tune to one frequency and decode its video (frames to the FrameSink), whether or not a scan found
 //            anything there
 //   test   - stream at a given rate and only count banks (USB/controller soak, no DSP)
@@ -97,7 +97,7 @@ public:
   // Set on recordings by where the picture turns hard to fly on (docs/DEVELOPMENT.md, "Picture grade").
   // shortcut: first guess from recordings, confirm in the air
   static constexpr float kPoorSyncSnr = 7.f, kOkSyncSnr = 9.f;
-  // What a watch does with the adapter's two antennas, from the next watch on (the scan listens on A).
+  // What a watch does with the adapter's two antennas after a scan's independent two-path signal search.
   // One (the default): antenna A. Combine: both added in phase (dsp/combine.h), through fades one antenna does not
   // ride out, for more CPU. Best: one at a time, the cleaner one (dsp/combine.h), for about what one antenna costs; the status then says which is receiving ("ant_active": 0 = A, 1 = B).
   // An adapter with one path runs One and says so in the log.
@@ -326,6 +326,7 @@ private:
   std::unique_ptr<Combiner> _combiner;  // two antennas: built with the decoder
   // scan
   std::vector<std::complex<int16_t>> _cap;
+  std::vector<std::complex<int16_t>> _cap_b;
   size_t _cap_need = 0;
   std::vector<Hump> _humps;  // this step's candidates (from the first kPsdSpan of the capture)
   // video stats for status

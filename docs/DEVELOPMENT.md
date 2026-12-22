@@ -407,7 +407,7 @@ Not verified: nothing of this on a phone, a Quest or a real adapter; the simulat
 The RTL8812BU sends both of its antennas in every sample. Settings → Video → Diversity, **Combine** (the default
 in the app; one antenna in `kp_live` and the web version; `kp_live --antennas 2`) adds them in phase before the
 FM demodulator, each weighted by how clean it is (`native/dsp/combine.h`): the picture holds through fades that
-take out one antenna. The scan still listens on antenna A.
+take out one antenna. Scanning now checks the spectrum from both antenna paths independently.
 
 How clean an antenna is, and the phase between the two, are measured in the 10 MHz around the carrier, not over the
 whole stream (2026-12-16; `combine.h`). Over the whole stream a weak carrier is under the estimate's floor, more so

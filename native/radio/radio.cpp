@@ -465,6 +465,7 @@ void Radio::dsp_loop() {
         tune(hz, rate);
         _live = true;
       } else if (mode == Mode::Scan) {
+        _ants = 2;  // the spectrum detector evaluates both paths independently
         plan_pass();
         _settle = -1;
         _scan_t0_ms = now_ms();
@@ -558,7 +559,18 @@ bool Radio::scan_next() {
 void Radio::scan_found(const std::vector<Pilot> &found, bool last) {
   std::lock_guard<std::mutex> l(_m);
   merge_pilots(_pilots, found);
-  if (!last || _mode_epoch != _epoch_seen) return;  // (a mode asked for meanwhile stands)
+  if (_mode_epoch != _epoch_seen) return;  // a mode asked for meanwhile stands
+  if (!found.empty()) {
+    // A detected carrier is enough to try watching it; the watch decoder will determine whether
+    // it can produce a picture while the scan UI reports the actual lock status.
+    _watch_hz = found.front().hz;
+    _mode = Mode::Watch;
+    _loop = false;
+    _mode_epoch++;
+    KP_LOGI("scan: signal at %.3f MHz, trying watch", _watch_hz / 1e6);
+    return;
+  }
+  if (!last) return;
   if (_loop) {  // (scan_next has started the next pass: _loop changes only with a new mode)
     drop_unseen(_pilots, _scan_t0_ms);
     _passes++;
